@@ -108,20 +108,21 @@ class InvoiceTests(Base):
 
 
 class SalaoTests(Base):
-    def test_lancamento_so_vai_conferido_e_sem_permuta(self):
+    def test_lancamento_vai_ao_lancar_marcando_conferencia_e_permuta_nao(self):
         with self.captureOnCommitCallbacks(execute=True):
             lanc = self.lancamento()
             self.lancamento(permuta=True, forma_pagamento=None, conferido=True, valor_cobrado=Decimal('80'))
-        self.post.assert_not_called()
+        esperado = {
+            'external_id': f'salao-lancamento:{lanc.id}', 'kind': 'INCOME', 'date': '2026-03-15',
+            'amount': '98.50', 'description': 'Salão: Corte (Pix)', 'category': 'salario-salao',
+            'person': 'geisla', 'pending_check': True,
+        }
+        self.assertEqual(self.enviados(), [esperado])
 
         lanc.conferido = True
         with self.captureOnCommitCallbacks(execute=True):
             lanc.save()
-        self.assertEqual(self.enviados()[0], {
-            'external_id': f'salao-lancamento:{lanc.id}', 'kind': 'INCOME', 'date': '2026-03-15',
-            'amount': '98.50', 'description': 'Salão: Corte (Pix)', 'category': 'salario-salao',
-            'person': 'geisla',
-        })
+        self.assertEqual(self.enviados()[-1], {**esperado, 'pending_check': False})
 
         with self.captureOnCommitCallbacks(execute=True):
             lanc.delete()
@@ -135,21 +136,25 @@ class SalaoTests(Base):
         self.assertEqual(payload['external_id'], f'salao-lancamento:{lanc.id}')
         self.assertEqual(payload['account'], 'caixa-salao')
 
-    def test_conferir_dia_em_massa_envia_e_desconferir_apaga(self):
+    def test_conferir_dia_em_massa_reenvia_e_desconferir_volta_pendente(self):
         user = get_user_model().objects.create_superuser('adm', 'adm@x.com', 'x')
         self.client.force_login(user)
-        a, b = self.lancamento(), self.lancamento(valor_cobrado=Decimal('10'))
+        with self.captureOnCommitCallbacks(execute=True):
+            a, b = self.lancamento(), self.lancamento(valor_cobrado=Decimal('10'))
+        self.post.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             self.client.post(reverse('salao:conferencia'), {'action': 'conferir_dia', 'ano': 2026, 'mes': 3, 'dia': 15})
-        self.assertEqual(
-            sorted(p['external_id'] for p in self.enviados()),
-            sorted([f'salao-lancamento:{a.id}', f'salao-lancamento:{b.id}']),
-        )
+        enviados = self.enviados()
+        self.assertEqual(sorted(p['external_id'] for p in enviados),
+                         sorted([f'salao-lancamento:{a.id}', f'salao-lancamento:{b.id}']))
+        self.assertTrue(all(p['pending_check'] is False for p in enviados))
         self.assertEqual(self.post.call_count, 1)  # um lote só
 
+        self.post.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             self.client.post(reverse('salao:conferencia'), {'action': 'desconferir_mes', 'ano': 2026, 'mes': 3})
-        self.assertEqual(self.delete.call_count, 2)
+        self.delete.assert_not_called()
+        self.assertTrue(all(p['pending_check'] is True for p in self.enviados()))
 
     def test_despesa_parcelada_leva_parcelas(self):
         grupo = uuid.uuid4()
@@ -226,15 +231,15 @@ class SyncCommandTests(Base):
             self.invoice(status='pago', pago_em=timezone.make_aware(datetime(2026, 3, 12)))
             self.invoice(status='pago', pago_em=timezone.make_aware(datetime(2026, 1, 12)))
             self.lancamento(conferido=True)
-            self.lancamento()  # não conferido
+            self.lancamento()  # não conferido também vai (pending_check)
 
         out = StringIO()
         call_command('financas_sync', '--since', '2026-03-01', '--dry-run', stdout=out)
         self.post.assert_not_called()
         linhas = out.getvalue().splitlines()
-        self.assertEqual(len(linhas), 3)
+        self.assertEqual(len(linhas), 4)
         self.assertEqual(json.loads(linhas[0])['category'], 'mensalidades')
 
         call_command('financas_sync', '--since', '2026-03-01', stdout=StringIO())
-        self.assertEqual(len(self.enviados()), 2)
-        self.assertEqual(FinancasOutbox.objects.filter(status='enviado').count(), 2)
+        self.assertEqual(len(self.enviados()), 3)
+        self.assertEqual(FinancasOutbox.objects.filter(status='enviado').count(), 3)

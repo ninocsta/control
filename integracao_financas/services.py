@@ -74,8 +74,8 @@ def _invoice_payload(invoice):
 
 
 def _lancamento_enviavel(lancamento):
-    # Permuta não tem dinheiro; só entra o que foi conferido com o extrato.
-    return lancamento.conferido and not lancamento.permuta and lancamento.valor_cobrado > 0
+    # Permuta não tem dinheiro. Vai assim que lançado; `pending_check` diz se ainda falta conferir.
+    return not lancamento.permuta and lancamento.valor_cobrado > 0
 
 
 def _normalizar(texto):
@@ -98,6 +98,7 @@ def _lancamento_payload(lancamento):
     payload = {
         'kind': 'INCOME', 'date': lancamento.data.isoformat(), 'amount': _money(lancamento.valor_cobrado),
         'description': descricao[:255], 'category': CATEGORIA_SALARIO_SALAO, 'person': 'geisla',
+        'pending_check': not lancamento.conferido,
     }
     if _pago_em_dinheiro(lancamento):
         payload['account'] = CONTA_CAIXA_SALAO  # Finanças credita o caixa em espécie
@@ -107,7 +108,7 @@ def _lancamento_payload(lancamento):
 def _venda_enviavel(movimento):
     return (
         movimento.tipo == 'SAIDA' and movimento.motivo == 'VENDA'
-        and movimento.conferido and movimento.valor_liquido_venda > 0
+        and movimento.valor_liquido_venda > 0
     )
 
 
@@ -116,6 +117,7 @@ def _venda_payload(movimento):
         'kind': 'INCOME', 'date': movimento.data.isoformat(), 'amount': _money(movimento.valor_liquido_venda),
         'description': f'Salão: venda {movimento.produto.nome} ({movimento.quantidade.normalize()}x)'[:255],
         'category': CATEGORIA_SALARIO_SALAO, 'person': 'geisla',
+        'pending_check': not movimento.conferido,
     }
 
 
@@ -332,10 +334,10 @@ def objetos_do_periodo(desde):
         Q(pago_em__date__gte=desde) | Q(pago_em__isnull=True, vencimento__gte=desde)
     ).select_related('cliente').order_by('id')
     yield from LancamentoSalao.objects.filter(
-        data__gte=desde, conferido=True, permuta=False,
+        data__gte=desde, permuta=False,
     ).select_related('servico', 'forma_pagamento').order_by('id')
     yield from MovimentoEstoqueSalao.objects.filter(
-        data__gte=desde, conferido=True, tipo='SAIDA', motivo='VENDA',
+        data__gte=desde, tipo='SAIDA', motivo='VENDA',
     ).select_related('produto').order_by('id')
     yield from DespesaSalao.objects.filter(data__gte=desde).select_related(
         'categoria', 'subcategoria',
