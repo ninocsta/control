@@ -297,3 +297,122 @@ class SyncCommandTests(Base):
         call_command('financas_sync', '--since', '2026-03-01', stdout=StringIO())
         self.assertEqual((len(self.enviados()), len(self.comissoes())), (3, 1))
         self.assertEqual(FinancasOutbox.objects.filter(status='enviado').count(), 4)
+
+
+INBOUND = {'FINANCAS_INBOUND_TOKEN': 'in-tok'}
+
+
+def despesa_fin(ref='501', **kw):
+    d = {'ref': ref, 'kind': 'produtos', 'category': 'salao-produtos', 'date': '2026-11-10', 'amount': '50.00',
+         'description': 'RIGOLIM COSMETICOS', 'merchant': 'Rigolim Cosmeticos Ltda', 'counterparty_name': '',
+         'note': '', 'account': 'Nu', 'installment_number': None, 'installment_total': None,
+         'purchase_total': None, 'group': None, 'updated_at': '2026-11-10T12:00:00+00:00'}
+    d.update(kw)
+    return d
+
+
+class InboundTests(Base):
+    """D34: Finanças → Control (despesa achada no banco) e edição/exclusão aqui voltando ao Finanças."""
+
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, INBOUND)
+        env.start()
+        self.addCleanup(env.stop)
+        self.put = patch('integracao_financas.services.requests.put', return_value=resposta()).start()
+
+    def chamar(self, metodo, ref, dados=None, token='in-tok'):
+        with self.captureOnCommitCallbacks(execute=True):
+            return getattr(self.client, metodo)(
+                f'/api/financas/despesas/{ref}', data=json.dumps(dados or {}), content_type='application/json',
+                HTTP_AUTHORIZATION=f'Bearer {token}',
+            )
+
+    def test_auth(self):
+        self.assertEqual(self.chamar('put', '1', despesa_fin(), token='x').status_code, 401)
+        with patch.dict(os.environ, {'FINANCAS_INBOUND_TOKEN': ''}):
+            self.assertEqual(self.chamar('put', '1', despesa_fin()).status_code, 503)
+        self.assertEqual(self.chamar('put', '1', despesa_fin(kind='obra')).status_code, 400)
+
+    def test_produtos_usa_categoria_do_estabelecimento_ou_cria_e_nao_volta(self):
+        rigolim = CategoriaDespesaSalao.objects.create(nome='Rigolim')
+        r = self.chamar('put', '501', despesa_fin())
+        self.assertEqual(r.status_code, 201, r.content)
+        d = DespesaSalao.objects.get(ref_externa='501')
+        self.assertEqual((d.categoria, d.origem, d.valor, d.observacao), (rigolim, 'financas', Decimal('50.00'),
+                                                                          'RIGOLIM COSMETICOS'))
+        self.post.assert_not_called()  # não volta como external-entry
+        self.put.assert_not_called()  # nem como retorno
+
+        self.chamar('put', '502', despesa_fin(ref='502', merchant='DROGASIL S/A 123', description='DROGASIL'))
+        self.assertEqual(DespesaSalao.objects.get(ref_externa='502').categoria.nome, 'Drogasil')
+
+        r = self.chamar('put', '501', despesa_fin(amount='55.00'))  # atualiza
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(DespesaSalao.objects.get(ref_externa='501').valor, Decimal('55.00'))
+        self.assertEqual(DespesaSalao.objects.filter(origem='financas').count(), 2)
+
+    def test_auxiliar_subcategoria_pelo_primeiro_nome(self):
+        aux = CategoriaDespesaSalao.objects.create(nome='Auxiliar')
+        mari = aux.subcategorias.create(nome='Mari')
+        self.chamar('put', '1', despesa_fin(ref='1', kind='auxiliar', category='salao-auxiliar',
+                                             counterparty_name='MARIANA DA SILVA'))
+        self.chamar('put', '2', despesa_fin(ref='2', kind='auxiliar', category='salao-auxiliar',
+                                             counterparty_name='Joana Souza'))
+        self.chamar('put', '3', despesa_fin(ref='3', kind='outros', category='salao-outros'))
+        a, b, c = (DespesaSalao.objects.get(ref_externa=r) for r in '123')
+        self.assertEqual((a.categoria, a.subcategoria), (aux, mari))
+        self.assertEqual(b.subcategoria.nome, 'Joana')
+        self.assertEqual(c.categoria.nome, 'Outros')
+
+    def test_parcelas_no_mesmo_grupo(self):
+        for n in (1, 2):
+            self.chamar('put', str(n), despesa_fin(ref=str(n), installment_number=n, installment_total=3,
+                                                   group='abc', purchase_total='150.00'))
+        a, b = DespesaSalao.objects.filter(origem='financas').order_by('parcela_numero')
+        self.assertIsNotNone(a.grupo_parcelamento_id)
+        self.assertEqual(a.grupo_parcelamento_id, b.grupo_parcelamento_id)
+        self.assertEqual((b.parcela_numero, b.parcelas_total), (2, 3))
+
+    def test_editar_e_apagar_aqui_avisa_financas_e_delete_de_la_nao(self):
+        self.chamar('put', '501', despesa_fin())
+        d = DespesaSalao.objects.get(ref_externa='501')
+        d.valor, d.observacao = Decimal('40'), 'parte'
+        with self.captureOnCommitCallbacks(execute=True):
+            d.save()
+        self.post.assert_not_called()
+        call = self.put.call_args
+        self.assertEqual(call.args[0], 'https://fin.test/api/v1/salao-expenses/501')
+        self.assertEqual({k: call.kwargs['json'][k] for k in ('amount', 'note', 'category')},
+                         {'amount': '40.00', 'note': 'parte', 'category': 'salao-produtos'})
+        with self.captureOnCommitCallbacks(execute=True):
+            d.delete()
+        self.assertEqual(self.delete.call_args.args[0], 'https://fin.test/api/v1/salao-expenses/501')
+
+        self.chamar('put', '502', despesa_fin(ref='502'))
+        self.delete.reset_mock()
+        self.assertEqual(self.chamar('delete', '502').status_code, 200)
+        self.assertFalse(DespesaSalao.objects.filter(ref_externa='502').exists())
+        self.delete.assert_not_called()
+        self.assertEqual(self.chamar('delete', '502').status_code, 404)
+
+    def test_conflito_edicao_local_pendente_mais_nova_vence(self):
+        self.chamar('put', '501', despesa_fin())
+        self.put.side_effect = requests.ConnectionError()
+        d = DespesaSalao.objects.get(ref_externa='501')
+        d.valor = Decimal('40')
+        with self.captureOnCommitCallbacks(execute=True):
+            d.save()
+        self.assertEqual(FinancasOutbox.objects.get(external_id='financas-despesa:501').status, 'pendente')
+        r = self.chamar('put', '501', despesa_fin(amount='99', updated_at='2000-01-01T00:00:00+00:00'))
+        self.assertEqual(r.status_code, 409)
+        r = self.chamar('put', '501', despesa_fin(amount='99', updated_at='2099-01-01T00:00:00+00:00'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(FinancasOutbox.objects.get(external_id='financas-despesa:501').status, 'enviado')
+
+    def test_categoria_criada_pelo_financas_vai_como_produtos_no_fluxo_normal(self):
+        self.chamar('put', '502', despesa_fin(ref='502', merchant='Drogasil'))
+        drogasil = CategoriaDespesaSalao.objects.get(nome='Drogasil')
+        with self.captureOnCommitCallbacks(execute=True):
+            DespesaSalao.objects.create(data=date(2026, 11, 12), categoria=drogasil, valor=Decimal('10'))
+        self.assertEqual(self.enviados()[-1]['category'], 'salao-produtos')

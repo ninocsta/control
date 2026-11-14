@@ -8,6 +8,7 @@ urlpatterns = [
     path('health/', health, name='health'),
     path('media/<path:path>', media, name='media'),
     path('admin/', admin.site.urls),
+    path('api/financas/', include('integracao_financas.urls')),
     path('salao/', include(('salao.urls', 'salao'), namespace='salao')),
     path('p/<str:ref>/', invoice_views.invoice_checkout_redirect, name='invoice_checkout_redirect'),
     path('webhooks/', include('invoices.urls')),

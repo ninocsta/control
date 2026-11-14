@@ -75,10 +75,11 @@ class DespesaSalaoAdmin(admin.ModelAdmin):
         'valor',
         'parcela_numero',
         'parcelas_total',
+        'origem',
         'criado_em',
     )
-    list_filter = ('data', 'categoria', 'subcategoria', 'gera_estoque')
-    search_fields = ('categoria__nome', 'subcategoria__nome', 'observacao')
+    list_filter = ('data', 'categoria', 'subcategoria', 'gera_estoque', 'origem')
+    search_fields = ('categoria__nome', 'subcategoria__nome', 'observacao', 'ref_externa')
     date_hierarchy = 'data'
 
 

@@ -124,7 +124,9 @@ mensagem fica `pendente` e o `processar_fila_waha` reenvia.
   - LancamentoSalao conferido e não permuta → INCOME `salario-salao` (geisla), valor = `valor_cobrado` (líquido da taxa) + `fee` = `valor_taxa` (só quando > 0; o Finanças soma ao faturamento bruto e lança como despesa "Taxas de pagamento"), `salao-lancamento:<id>`.
   - Venda de produto conferida → INCOME `salario-salao` (geisla), `valor_liquido_venda` + `fee` = `valor_taxa` (quando > 0), `salao-venda:<id>`.
   - Comissão da Geisla por competência → EXPENSE `salao-comissao` (person `salao`), data = dia 1 do mês, `salao-comissao:AAAA-MM`; valor = `valor_pago_override` ou percentual (`ComissaoMensalSalao`, padrão 20%) × Σ `valor_cobrado` dos lançamentos sem permuta e sem "sem comissão" do mês (mesma regra do dashboard). Reenvia quando um lançamento do mês muda (signal/conferência) ou a comissão é editada; valor 0 = DELETE. O Finanças concilia com o Pix pago no mês seguinte.
-  - DespesaSalao (inclui as parcelas de compra de estoque) → EXPENSE `salao` (geisla), com parcela n/total e total da compra, `salao-despesa:<id>`.
+  - DespesaSalao de origem `control` (inclui as parcelas de compra de estoque) → EXPENSE `salao-auxiliar`/`salao-produtos`/`salao-outros` (person `salao`; categoria Auxiliar / produtos do mapa ou categoria criada pelo Finanças / resto, `services.categoria_financas`), com parcela n/total e total da compra, `salao-despesa:<id>`.
+- Recebe do Finanças (D34) as despesas do salão achadas no banco/cartão/InfinitePay (categorizadas lá como salão auxiliar/produtos/outros e não conciliadas com lançamento daqui): `PUT /api/financas/despesas/<ref>` (upsert; `ref` = id da transação no Finanças) e `DELETE /api/financas/despesas/<ref>`, Bearer `FINANCAS_INBOUND_TOKEN` (`integracao_financas/views.py` + `inbound.py`; contrato em `financas/docs/api.md`). Vira `DespesaSalao` com `origem=financas`, `ref_externa`, `categoria_financas`: auxiliar → categoria "Auxiliar" + subcategoria pelo primeiro nome do recebedor ("Mari" serve para Mariana; senão cria); produtos → categoria cujo nome está no estabelecimento (Rigolim, Tout lissie…), senão cria com o nome curto; outros → "Outros". Parcelas do cartão → mesmo `grupo_parcelamento_id` (uuid5 do `group`).
+  - Origem `financas` NÃO volta como external-entry. Editar/apagar aqui avisa o Finanças pelo mesmo outbox (`financas-despesa:<ref>` → `PUT/DELETE {FINANCAS_API_URL}/api/v1/salao-expenses/<ref>`; apagar aqui = a transação volta para a fila lá). O que chega do Finanças não é reenviado (`_via_financas`). Conflito: só quando os dois lados têm alteração não enviada; vence o `updated_at` mais novo (409 para o mais velho).
 - Disparo: signals (pre/post_save, post_delete) + os `.update()`/`bulk_create` da conferência e das despesas, sempre após o commit.
 - Falha: fica em `FinancasOutbox` (admin) e o job `processar_fila_financas` reenvia; após 5 tentativas para e avisa no Telegram.
 - Carga/reparo: `python manage.py financas_sync [--since AAAA-MM-DD] [--dry-run]` (padrão: mês atual).
@@ -139,6 +141,7 @@ InfinitePay:
 Finanças (opcionais):
 - `FINANCAS_API_URL`
 - `FINANCAS_API_TOKEN`
+- `FINANCAS_INBOUND_TOKEN` (token que o Finanças usa em `/api/financas/despesas/`; vazio = endpoint desligado, 503)
 
 WAHA:
 - `WAHA_BASE_URL`

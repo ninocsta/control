@@ -3,6 +3,8 @@
 pre_save guarda se o registro já estava no Finanças; post_save manda upsert se
 continua enviável ou DELETE se deixou de ser. Updates em massa (`.update()`)
 não passam por aqui: quem faz chama `services.agendar` (ver salao/views.py).
+DespesaSalao de origem financas: não vira external-entry; edição/exclusão feita aqui avisa o Finanças
+(`services.agendar_retorno`), exceto a que veio do próprio Finanças (`_via_financas`, inbound.py).
 """
 import logging
 
@@ -20,6 +22,15 @@ MODELOS = (Invoice, LancamentoSalao, MovimentoEstoqueSalao, DespesaSalao, Comiss
 def _mes(instance):
     """(ano, mes) da comissão afetada por um LancamentoSalao."""
     return (instance.data.year, instance.data.month)
+
+
+def _origem_financas(sender, instance):
+    return sender is DespesaSalao and instance.origem == DespesaSalao.ORIGEM_FINANCAS
+
+
+def _retorno(instance):
+    if not getattr(instance, '_via_financas', False):
+        services.agendar_retorno(instance.pk, instance.ref_externa)
 
 
 def _antes(sender, instance, **kwargs):
@@ -40,6 +51,8 @@ def _depois(sender, instance, raw=False, **kwargs):
     if raw or not services.configurado():
         return
     try:
+        if _origem_financas(sender, instance):
+            return _retorno(instance)
         meses = getattr(instance, '_financas_meses', ())
         if services.enviavel(instance) or getattr(instance, '_financas_antes', False):
             services.agendar(sender, [instance.pk], meses=meses)
@@ -53,6 +66,8 @@ def _apagado(sender, instance, **kwargs):
     if not services.configurado():
         return
     try:
+        if _origem_financas(sender, instance):
+            return _retorno(instance)
         meses = {_mes(instance)} if sender is LancamentoSalao else ()
         if services.enviavel(instance):
             services.agendar(sender, [], excluidos=[services.external_id(instance)], meses=meses)

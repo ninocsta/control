@@ -350,6 +350,16 @@ class DespesaSalao(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(12)],
     )
     observacao = models.TextField(blank=True)
+    # Origem (integracao_financas): control = lançada aqui (vai ao Finanças); financas = veio do banco pelo
+    # Finanças (ref_externa = id da transação lá; não volta como external-entry, edição/exclusão avisa o Finanças).
+    ORIGEM_CONTROL = 'control'
+    ORIGEM_FINANCAS = 'financas'
+    ORIGEM_CHOICES = [(ORIGEM_CONTROL, 'Control'), (ORIGEM_FINANCAS, 'Finanças (banco)')]
+    origem = models.CharField(max_length=10, choices=ORIGEM_CHOICES, default=ORIGEM_CONTROL)
+    ref_externa = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    categoria_financas = models.CharField(
+        max_length=30, blank=True, help_text='Subcategoria do salão no Finanças (salao-auxiliar/produtos/outros)',
+    )
     criado_em = models.DateTimeField(auto_now_add=True)
     atualizado_em = models.DateTimeField(auto_now=True)
 

@@ -139,7 +139,22 @@ def _venda_payload(movimento):
 
 
 def _despesa_enviavel(despesa):
-    return despesa.valor > 0
+    # Origem financas (veio do banco pelo Finanças) não volta como external-entry: ver agendar_retorno.
+    return despesa.valor > 0 and despesa.origem == despesa.ORIGEM_CONTROL
+
+
+def categoria_financas(despesa):
+    """Subcategoria do salão no Finanças para a categoria da despesa: mapa fixo (auxiliar/produtos), "Outros",
+    senão a que o Finanças mandou para outra despesa da mesma categoria (ex.: categoria criada pelo nome do
+    estabelecimento = produtos), senão a da própria despesa, senão salao-outros."""
+    nome = _normalizar(despesa.categoria.nome)
+    if nome in CATEGORIAS_DESPESA:
+        return CATEGORIAS_DESPESA[nome]
+    if nome == 'outros':
+        return 'salao-outros'
+    vista = type(despesa).objects.filter(categoria_id=despesa.categoria_id).exclude(categoria_financas='').exclude(
+        pk=despesa.pk).order_by('-id').values_list('categoria_financas', flat=True).first()
+    return vista or despesa.categoria_financas or 'salao-outros'
 
 
 def _despesa_payload(despesa):
@@ -151,7 +166,7 @@ def _despesa_payload(despesa):
     payload = {
         'kind': 'EXPENSE', 'date': despesa.data.isoformat(), 'amount': _money(despesa.valor),
         'description': descricao[:255], 'person': 'salao',
-        'category': CATEGORIAS_DESPESA.get(_normalizar(despesa.categoria.nome), 'salao-outros'),
+        'category': categoria_financas(despesa),
     }
     if despesa.parcelas_total > 1:
         total = despesa.valor
@@ -294,6 +309,79 @@ def agendar(modelo, pks, excluidos=(), meses=()):
     transaction.on_commit(_enviar, robust=True)
 
 
+# ---------------------------------------------------------------- retorno (despesa de origem financas)
+# Editar/apagar aqui uma despesa que veio do Finanças avisa o Finanças (PUT/DELETE /api/v1/salao-expenses/<ref>);
+# mesmo outbox, external_id `financas-despesa:<ref>`. O que chega do Finanças (inbound.py) não volta.
+
+PREFIXO_RETORNO = 'financas-despesa:'
+
+
+def _retorno_payload(despesa):
+    return {
+        'date': despesa.data.isoformat(), 'amount': _money(despesa.valor), 'category': categoria_financas(despesa),
+        'note': despesa.observacao.strip(), 'control_category': despesa.categoria.nome,
+        'control_subcategory': despesa.subcategoria.nome if despesa.subcategoria_id else None,
+        'updated_at': despesa.atualizado_em.isoformat(),
+    }
+
+
+def agendar_retorno(pk, ref):
+    """Depois do commit: estado atual da despesa (apagada = DELETE) → outbox → envia (nunca levanta)."""
+    if not configurado() or not ref:
+        return
+
+    def _enviar():
+        try:
+            from salao.models import DespesaSalao
+            despesa = DespesaSalao.objects.filter(pk=pk).select_related('categoria', 'subcategoria').first()
+            if despesa:
+                acao, payload = FinancasOutbox.ACAO_UPSERT, _retorno_payload(despesa)
+            else:
+                acao, payload = FinancasOutbox.ACAO_DELETE, {'updated_at': timezone.now().isoformat()}
+            item, _ = FinancasOutbox.objects.update_or_create(
+                external_id=PREFIXO_RETORNO + ref,
+                defaults={'acao': acao, 'payload': payload, 'status': FinancasOutbox.STATUS_PENDENTE,
+                          'tentativas': 0, 'ultimo_erro': ''},
+            )
+            processar_pendentes(ids=[item.id], imediato=True)
+        except Exception:
+            log.exception('financas: falha ao agendar retorno')
+
+    transaction.on_commit(_enviar, robust=True)
+
+
+def _enviar_retorno(item):
+    ref = item.external_id[len(PREFIXO_RETORNO):]
+    url = os.environ['FINANCAS_API_URL'].rstrip('/') + f'/api/v1/salao-expenses/{quote(ref, safe="")}'
+    metodo = requests.put if item.acao == FinancasOutbox.ACAO_UPSERT else requests.delete
+    r = metodo(url, json=item.payload or {}, headers=_headers(), timeout=TIMEOUT)
+    if item.acao == FinancasOutbox.ACAO_DELETE and r.status_code == 404:
+        return
+    if r.status_code == 409:  # o Finanças tem alteração mais nova: ela chega aqui pelo PUT dele
+        return
+    if not 200 <= r.status_code < 300:
+        raise EnvioErro(r.status_code, r.text[:500])
+
+
+def retorno_pendente_mais_novo(ref, updated_at):
+    """Há edição local (não enviada) desta despesa mais nova que `updated_at` do Finanças? Então ela vence."""
+    from django.utils.dateparse import parse_datetime
+    item = FinancasOutbox.objects.filter(
+        external_id=PREFIXO_RETORNO + ref, status=FinancasOutbox.STATUS_PENDENTE,
+    ).first()
+    if not item or not updated_at:
+        return False
+    local = parse_datetime(str((item.payload or {}).get('updated_at') or '')) or item.atualizado_em
+    return local > updated_at
+
+
+def descartar_retorno(ref):
+    """O Finanças acabou de mandar o estado: a edição local pendente (mais velha) não vai mais."""
+    FinancasOutbox.objects.filter(
+        external_id=PREFIXO_RETORNO + ref, status=FinancasOutbox.STATUS_PENDENTE,
+    ).update(status=FinancasOutbox.STATUS_ENVIADO, ultimo_erro='substituído pelo Finanças', atualizado_em=timezone.now())
+
+
 # ---------------------------------------------------------------- HTTP
 
 def _post(payloads):
@@ -345,6 +433,8 @@ def processar_pendentes(ids=None, limite=500, imediato=False):
     if ids is not None:
         qs = qs.filter(id__in=ids)
     itens = list(qs.order_by('id')[:limite])
+    retornos = [i for i in itens if i.external_id.startswith(PREFIXO_RETORNO)]
+    itens = [i for i in itens if not i.external_id.startswith(PREFIXO_RETORNO)]
     upserts = [i for i in itens if i.acao == FinancasOutbox.ACAO_UPSERT]
     deletes = [i for i in itens if i.acao == FinancasOutbox.ACAO_DELETE]
     enviados, falhas, desistiu = 0, 0, []
@@ -378,6 +468,9 @@ def processar_pendentes(ids=None, limite=500, imediato=False):
             break
     for item in deletes:
         tentar([item], lambda item=item: _delete(item.external_id))
+    for item in retornos:
+        if not tentar([item], lambda item=item: _enviar_retorno(item)) and imediato:
+            break
 
     if desistiu:
         nomes = ', '.join(i.external_id for i in desistiu[:10])
