@@ -9,21 +9,29 @@ import logging
 from django.db.models.signals import post_delete, post_save, pre_save
 
 from invoices.models import Invoice
-from salao.models import DespesaSalao, LancamentoSalao, MovimentoEstoqueSalao
+from salao.models import ComissaoMensalSalao, DespesaSalao, LancamentoSalao, MovimentoEstoqueSalao
 
 from . import services
 
 log = logging.getLogger(__name__)
-MODELOS = (Invoice, LancamentoSalao, MovimentoEstoqueSalao, DespesaSalao)
+MODELOS = (Invoice, LancamentoSalao, MovimentoEstoqueSalao, DespesaSalao, ComissaoMensalSalao)
+
+
+def _mes(instance):
+    """(ano, mes) da comissão afetada por um LancamentoSalao."""
+    return (instance.data.year, instance.data.month)
 
 
 def _antes(sender, instance, **kwargs):
     instance._financas_antes = False
+    instance._financas_meses = ()
     if not services.configurado() or not instance.pk:
         return
     try:
         anterior = sender.objects.filter(pk=instance.pk).first()
         instance._financas_antes = bool(anterior and services.enviavel(anterior))
+        if anterior and sender is LancamentoSalao:
+            instance._financas_meses = (_mes(anterior),)  # mudou de mês: recalcula o antigo também
     except Exception:
         log.exception('financas: pre_save')
 
@@ -32,8 +40,11 @@ def _depois(sender, instance, raw=False, **kwargs):
     if raw or not services.configurado():
         return
     try:
+        meses = getattr(instance, '_financas_meses', ())
         if services.enviavel(instance) or getattr(instance, '_financas_antes', False):
-            services.agendar(sender, [instance.pk])
+            services.agendar(sender, [instance.pk], meses=meses)
+        elif sender is LancamentoSalao:  # permuta: não vai, mas a comissão do mês pode ter mudado
+            services.agendar(sender, [], meses={_mes(instance), *meses})
     except Exception:
         log.exception('financas: post_save')
 
@@ -42,8 +53,11 @@ def _apagado(sender, instance, **kwargs):
     if not services.configurado():
         return
     try:
+        meses = {_mes(instance)} if sender is LancamentoSalao else ()
         if services.enviavel(instance):
-            services.agendar(sender, [], excluidos=[services.external_id(instance)])
+            services.agendar(sender, [], excluidos=[services.external_id(instance)], meses=meses)
+        elif meses:
+            services.agendar(sender, [], meses=meses)
     except Exception:
         log.exception('financas: post_delete')
 

@@ -18,9 +18,12 @@ from invoices.models import Invoice
 from invoices.services.invoice_service import registrar_pagamento
 from salao.models import (
     CategoriaDespesaSalao,
+    ComissaoMensalSalao,
     DespesaSalao,
     FormaPagamentoSalao,
     LancamentoSalao,
+    MovimentoEstoqueSalao,
+    ProdutoSalao,
     ServicoSalao,
 )
 
@@ -52,8 +55,13 @@ class Base(TestCase):
         self.pix = FormaPagamentoSalao.objects.create(codigo='PX', nome='Pix')
         self.categoria = CategoriaDespesaSalao.objects.create(nome='Aluguel')
 
-    def enviados(self):
-        return [item for call in self.post.call_args_list for item in call.kwargs['json']]
+    def enviados(self, comissao=False):
+        # comissão do mês vai junto com cada lançamento: testada à parte (ComissaoTests)
+        itens = [item for call in self.post.call_args_list for item in call.kwargs['json']]
+        return [i for i in itens if i['external_id'].startswith('salao-comissao:') == comissao]
+
+    def comissoes(self):
+        return self.enviados(comissao=True)
 
     def invoice(self, **kw):
         dados = dict(cliente=self.cliente, mes_referencia=3, ano_referencia=2026, tipo='mensal',
@@ -115,7 +123,7 @@ class SalaoTests(Base):
         esperado = {
             'external_id': f'salao-lancamento:{lanc.id}', 'kind': 'INCOME', 'date': '2026-03-15',
             'amount': '98.50', 'description': 'Salão: Corte (Pix)', 'category': 'salario-salao',
-            'person': 'geisla', 'pending_check': True,
+            'person': 'geisla', 'pending_check': True, 'fee': '1.50',
         }
         self.assertEqual(self.enviados(), [esperado])
 
@@ -124,9 +132,22 @@ class SalaoTests(Base):
             lanc.save()
         self.assertEqual(self.enviados()[-1], {**esperado, 'pending_check': False})
 
+        lanc_id = lanc.id
         with self.captureOnCommitCallbacks(execute=True):
             lanc.delete()
-        self.delete.assert_called_once()
+        apagados = sorted(c.args[0].rsplit('/', 1)[1] for c in self.delete.call_args_list)
+        self.assertEqual(apagados, ['salao-comissao:2026-03', f'salao-lancamento:{lanc_id}'])
+
+    def test_fee_so_quando_tem_taxa(self):
+        lanc = self.lancamento(valor_taxa=Decimal('0'), valor_cobrado=Decimal('100'))
+        self.assertNotIn('fee', services.montar_payload(lanc))
+        venda = MovimentoEstoqueSalao(
+            data=date(2026, 3, 15), produto=ProdutoSalao(nome='Shampoo'), tipo='SAIDA', motivo='VENDA',
+            quantidade=Decimal('2'), valor_bruto_venda=Decimal('60'), valor_taxa=Decimal('2.40'),
+            valor_liquido_venda=Decimal('57.60'),
+        )
+        payload = services._venda_payload(venda)
+        self.assertEqual((payload['amount'], payload['fee']), ('57.60', '2.40'))
 
     def test_lancamento_em_dinheiro_vai_para_caixa_salao(self):
         dinheiro = FormaPagamentoSalao.objects.create(codigo='DN', nome='Dinheiro', concilia_extrato=False)
@@ -183,6 +204,38 @@ class SalaoTests(Base):
         self.assertEqual([p['installment_number'] for p in self.enviados()], [1, 2, 3])
 
 
+class ComissaoTests(Base):
+    def test_comissao_do_mes_segue_o_dashboard_e_reenvia(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            lanc = self.lancamento()  # 98,50 líquido
+            self.lancamento(sem_comissao=True, valor_cobrado=Decimal('50'))
+            self.lancamento(permuta=True, forma_pagamento=None, valor_cobrado=Decimal('80'))
+            self.lancamento(data=date(2026, 3, 31), valor_cobrado=Decimal('101.50'))
+        ultimo = self.comissoes()[-1]
+        self.assertEqual(ultimo, {
+            'external_id': 'salao-comissao:2026-03', 'kind': 'EXPENSE', 'date': '2026-03-01', 'amount': '40.00',
+            'description': 'Salão: comissão Geisla 03/2026 (20% de R$ 200.00)', 'category': 'salao-comissao',
+            'person': 'salao',
+        })
+
+        lanc.data = date(2026, 4, 2)  # mudou de mês: recalcula os dois
+        with self.captureOnCommitCallbacks(execute=True):
+            lanc.save()
+        por_mes = {p['external_id']: p['amount'] for p in self.comissoes()}
+        self.assertEqual(por_mes['salao-comissao:2026-03'], '20.30')
+        self.assertEqual(por_mes['salao-comissao:2026-04'], '19.70')
+
+        with self.captureOnCommitCallbacks(execute=True):
+            ComissaoMensalSalao.objects.create(ano=2026, mes=4, percentual=Decimal('20'),
+                                               valor_pago_override=Decimal('25'))
+        self.assertEqual(self.comissoes()[-1]['amount'], '25.00')
+
+        with self.captureOnCommitCallbacks(execute=True):
+            lanc.delete()
+            ComissaoMensalSalao.objects.filter(ano=2026, mes=4).delete()
+        self.assertIn('salao-comissao:2026-04', [c.args[0].rsplit('/', 1)[1] for c in self.delete.call_args_list])
+
+
 class FilaTests(Base):
     def test_falha_fica_pendente_e_retry_envia(self):
         self.post.side_effect = requests.ConnectionError('down')
@@ -237,9 +290,10 @@ class SyncCommandTests(Base):
         call_command('financas_sync', '--since', '2026-03-01', '--dry-run', stdout=out)
         self.post.assert_not_called()
         linhas = out.getvalue().splitlines()
-        self.assertEqual(len(linhas), 4)
+        self.assertEqual(len(linhas), 5)  # invoice de março + 2 lançamentos + comissão de março + resumo
         self.assertEqual(json.loads(linhas[0])['category'], 'mensalidades')
+        self.assertEqual(json.loads(linhas[3])['external_id'], 'salao-comissao:2026-03')
 
         call_command('financas_sync', '--since', '2026-03-01', stdout=StringIO())
-        self.assertEqual(len(self.enviados()), 3)
-        self.assertEqual(FinancasOutbox.objects.filter(status='enviado').count(), 3)
+        self.assertEqual((len(self.enviados()), len(self.comissoes())), (3, 1))
+        self.assertEqual(FinancasOutbox.objects.filter(status='enviado').count(), 4)

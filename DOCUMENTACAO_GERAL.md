@@ -121,8 +121,9 @@ mensagem fica `pendente` e o `processar_fila_waha` reenvia.
 ## Integração com o Finanças (app `integracao_financas`)
 - Envia ao Finanças (`POST /api/v1/external-entries`, upsert por `external_id`; estorno = `DELETE`):
   - Invoice paga → INCOME `mensalidades` (nicolas), `invoice:<id>`, data = `pago_em` (senão vencimento). Saiu de pago → DELETE.
-  - LancamentoSalao conferido e não permuta → INCOME `salario-salao` (geisla), valor = `valor_cobrado` (líquido da taxa), `salao-lancamento:<id>`.
-  - Venda de produto conferida → INCOME `salario-salao` (geisla), `valor_liquido_venda`, `salao-venda:<id>`.
+  - LancamentoSalao conferido e não permuta → INCOME `salario-salao` (geisla), valor = `valor_cobrado` (líquido da taxa) + `fee` = `valor_taxa` (só quando > 0; o Finanças soma ao faturamento bruto e lança como despesa "Taxas de pagamento"), `salao-lancamento:<id>`.
+  - Venda de produto conferida → INCOME `salario-salao` (geisla), `valor_liquido_venda` + `fee` = `valor_taxa` (quando > 0), `salao-venda:<id>`.
+  - Comissão da Geisla por competência → EXPENSE `salao-comissao` (person `salao`), data = dia 1 do mês, `salao-comissao:AAAA-MM`; valor = `valor_pago_override` ou percentual (`ComissaoMensalSalao`, padrão 20%) × Σ `valor_cobrado` dos lançamentos sem permuta e sem "sem comissão" do mês (mesma regra do dashboard). Reenvia quando um lançamento do mês muda (signal/conferência) ou a comissão é editada; valor 0 = DELETE. O Finanças concilia com o Pix pago no mês seguinte.
   - DespesaSalao (inclui as parcelas de compra de estoque) → EXPENSE `salao` (geisla), com parcela n/total e total da compra, `salao-despesa:<id>`.
 - Disparo: signals (pre/post_save, post_delete) + os `.update()`/`bulk_create` da conferência e das despesas, sempre após o commit.
 - Falha: fica em `FinancasOutbox` (admin) e o job `processar_fila_financas` reenvia; após 5 tentativas para e avisa no Telegram.

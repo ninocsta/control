@@ -1,7 +1,7 @@
 """Envio de lançamentos do Control para o app Finanças.
 
 Contrato: POST {FINANCAS_API_URL}/api/v1/external-entries (lista, idempotente por
-external_id) e DELETE .../external-entries/<external_id> para estorno.
+external_id; `amount` = líquido que entra no caixa, `fee` = taxa da maquininha quando > 0) e DELETE .../external-entries/<external_id> para estorno.
 
 Env opcionais FINANCAS_API_URL + FINANCAS_API_TOKEN: sem eles tudo vira no-op.
 Fluxo: mudança no modelo -> após o commit grava o estado em FinancasOutbox e
@@ -12,7 +12,8 @@ import logging
 import os
 import time
 import unicodedata
-from decimal import Decimal
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import quote
 
 import requests
@@ -32,6 +33,8 @@ PAUSA_APOS_FALHA_CONEXAO = 60  # s sem tentar envio imediato (não travar reques
 CATEGORIA_MENSALIDADES = 'mensalidades'
 CATEGORIA_SALARIO_SALAO = 'salario-salao'
 CATEGORIA_SALAO = 'salao'
+CATEGORIA_COMISSAO_SALAO = 'salao-comissao'
+PERCENTUAL_COMISSAO_PADRAO = Decimal('20.00')
 CONTA_CAIXA_SALAO = 'caixa-salao'
 FORMAS_DINHEIRO = {'dinheiro', 'especie'}
 
@@ -83,6 +86,13 @@ def _normalizar(texto):
     return ''.join(ch for ch in texto if not unicodedata.combining(ch))
 
 
+def _com_taxa(payload, valor_taxa):
+    # Taxa da maquininha: o Finanças soma ao faturamento (bruto) e lança como despesa do salão.
+    if valor_taxa and Decimal(valor_taxa) > 0:
+        payload['fee'] = _money(valor_taxa)
+    return payload
+
+
 def _pago_em_dinheiro(lancamento):
     forma = lancamento.forma_pagamento
     return bool(forma and _normalizar(forma.nome) in FORMAS_DINHEIRO)
@@ -102,7 +112,7 @@ def _lancamento_payload(lancamento):
     }
     if _pago_em_dinheiro(lancamento):
         payload['account'] = CONTA_CAIXA_SALAO  # Finanças credita o caixa em espécie
-    return payload
+    return _com_taxa(payload, lancamento.valor_taxa)
 
 
 def _venda_enviavel(movimento):
@@ -113,12 +123,12 @@ def _venda_enviavel(movimento):
 
 
 def _venda_payload(movimento):
-    return {
+    return _com_taxa({
         'kind': 'INCOME', 'date': movimento.data.isoformat(), 'amount': _money(movimento.valor_liquido_venda),
         'description': f'Salão: venda {movimento.produto.nome} ({movimento.quantidade.normalize()}x)'[:255],
         'category': CATEGORIA_SALARIO_SALAO, 'person': 'geisla',
         'pending_check': not movimento.conferido,
-    }
+    }, movimento.valor_taxa)
 
 
 def _despesa_enviavel(despesa):
@@ -149,19 +159,70 @@ def _despesa_payload(despesa):
     return payload
 
 
+# Comissão da Geisla por competência: 1 despesa por mês (paga no mês seguinte; o Finanças concilia o Pix).
+# Mesma regra do dashboard do salão: percentual × Σ valor_cobrado dos lançamentos normais (sem permuta,
+# sem "sem comissão") do mês; `valor_pago_override` manda quando preenchido.
+
+def comissao_do_mes(ano, mes):
+    """ComissaoMensalSalao do mês, ou uma não salva com o percentual padrão (não cria registro)."""
+    from salao.models import ComissaoMensalSalao
+    return (ComissaoMensalSalao.objects.filter(ano=ano, mes=mes).first()
+            or ComissaoMensalSalao(ano=ano, mes=mes, percentual=PERCENTUAL_COMISSAO_PADRAO))
+
+
+def comissao_base(comissao):
+    from salao.models import LancamentoSalao
+    return LancamentoSalao.objects.filter(
+        data__year=comissao.ano, data__month=comissao.mes, permuta=False, sem_comissao=False,
+    ).aggregate(t=Sum('valor_cobrado'))['t'] or Decimal('0.00')
+
+
+def comissao_valor(comissao):
+    if comissao.valor_pago_override is not None:
+        return comissao.valor_pago_override
+    return (comissao_base(comissao) * comissao.percentual / Decimal('100.00')).quantize(
+        Decimal('0.01'), rounding=ROUND_HALF_UP,
+    )
+
+
+def _comissao_enviavel(comissao):
+    return comissao_valor(comissao) > 0
+
+
+def _pct(v):
+    v = Decimal(v)
+    return str(v.quantize(Decimal('1'))) if v == v.to_integral_value() else str(v.normalize())
+
+
+def _comissao_payload(comissao):
+    ref = f'{comissao.mes:02d}/{comissao.ano}'
+    descricao = f'Salão: comissão Geisla {ref}'
+    if comissao.valor_pago_override is None:
+        descricao += f' ({_pct(comissao.percentual)}% de R$ {_money(comissao_base(comissao))})'
+    return {
+        'kind': 'EXPENSE', 'date': date(comissao.ano, comissao.mes, 1).isoformat(),
+        'amount': _money(comissao_valor(comissao)), 'description': descricao[:255],
+        'category': CATEGORIA_COMISSAO_SALAO, 'person': 'salao',
+    }
+
+
 def _mapeamentos():
     from invoices.models import Invoice
-    from salao.models import DespesaSalao, LancamentoSalao, MovimentoEstoqueSalao
+    from salao.models import ComissaoMensalSalao, DespesaSalao, LancamentoSalao, MovimentoEstoqueSalao
     return {
         Invoice: ('invoice', _invoice_enviavel, _invoice_payload),
         LancamentoSalao: ('salao-lancamento', _lancamento_enviavel, _lancamento_payload),
         MovimentoEstoqueSalao: ('salao-venda', _venda_enviavel, _venda_payload),
         DespesaSalao: ('salao-despesa', _despesa_enviavel, _despesa_payload),
+        ComissaoMensalSalao: ('salao-comissao', _comissao_enviavel, _comissao_payload),
     }
 
 
 def external_id(obj):
-    return f'{_mapeamentos()[type(obj)][0]}:{obj.pk}'
+    prefixo = _mapeamentos()[type(obj)][0]
+    if prefixo == 'salao-comissao':  # por competência, não por pk (o registro pode nem existir)
+        return f'{prefixo}:{obj.ano}-{obj.mes:02d}'
+    return f'{prefixo}:{obj.pk}'
 
 
 def enviavel(obj):
@@ -199,19 +260,25 @@ def registrar_exclusao(ext_id):
     return gravar(ext_id, None)
 
 
-def agendar(modelo, pks, excluidos=()):
-    """Depois do commit: relê os objetos, grava no outbox e tenta enviar (nunca levanta)."""
+def agendar(modelo, pks, excluidos=(), meses=()):
+    """Depois do commit: relê os objetos, grava no outbox e tenta enviar (nunca levanta).
+    LancamentoSalao: também a comissão do mês de cada um (+ `meses` [(ano, mes)]: data antiga, apagados)."""
     if not configurado():
         return
-    pks, excluidos = list(pks), list(excluidos)
-    if not pks and not excluidos:
+    pks, excluidos, meses = list(pks), list(excluidos), set(meses)
+    if not pks and not excluidos and not meses:
         return
 
     def _enviar():
         try:
             ids = [registrar_exclusao(e).id for e in excluidos]
+            competencias = set(meses)
             for obj in modelo.objects.filter(pk__in=pks).order_by('pk'):
                 ids.append(registrar(obj).id)
+                if modelo.__name__ == 'LancamentoSalao':
+                    competencias.add((obj.data.year, obj.data.month))
+            for ano, mes in sorted(competencias):
+                ids.append(registrar(comissao_do_mes(ano, mes)).id)
             processar_pendentes(ids=ids, imediato=True)
         except Exception:
             log.exception('financas: falha ao agendar envio')
@@ -342,3 +409,10 @@ def objetos_do_periodo(desde):
     yield from DespesaSalao.objects.filter(data__gte=desde).select_related(
         'categoria', 'subcategoria',
     ).order_by('id')
+    ano, mes = desde.year, desde.month
+    if desde.day > 1:  # a comissão é do mês inteiro (data = dia 1): começa no mês seguinte
+        ano, mes = (ano + 1, 1) if mes == 12 else (ano, mes + 1)
+    hoje = timezone.localdate()
+    while (ano, mes) <= (hoje.year, hoje.month):
+        yield comissao_do_mes(ano, mes)
+        ano, mes = (ano + 1, 1) if mes == 12 else (ano, mes + 1)
