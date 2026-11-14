@@ -68,9 +68,16 @@ def _categoria(nome):
     return CategoriaDespesaSalao.objects.create(nome=nome)
 
 
+# prefixos de extrato que não são nome de gente ("PIX ENVIADOS - Alana Ribeiro", "Transferência enviada pelo Pix|...")
+PREFIXOS_EXTRATO = {'pix', 'enviados', 'enviado', 'enviada', 'transferencia', 'pelo', 'ted', 'doc', 'pagamento',
+                    'efetuado', 'para', 'recebido'}
+# nome no extrato/cartão → categoria do Control (fornecedor com razão social diferente da marca)
+APELIDOS_PRODUTO = {'l r cosmeticos': 'Rigolim', 'lr cosmeticos': 'Rigolim', 'tout pro lis': 'Tout lissie'}
+
+
 def primeiro_nome(d):
     for campo in ('counterparty_name', 'merchant', 'description'):
-        palavras = [p for p in _norm(d.get(campo)).split() if not p.isdigit()]
+        palavras = [p for p in _norm(d.get(campo)).split() if not p.isdigit() and p not in PREFIXOS_EXTRATO]
         if palavras:
             return palavras[0]
     return ''
@@ -104,6 +111,9 @@ def nome_curto(texto):
 
 def categoria_produto(d):
     texto = _norm(d.get('merchant') or d.get('counterparty_name') or d.get('description'))
+    for apelido, nome in APELIDOS_PRODUTO.items():
+        if apelido in texto:
+            return _categoria(nome)
     compacto = texto.replace(' ', '')
     melhor = None
     for cat in CategoriaDespesaSalao.objects.filter(ativo=True).exclude(nome__iexact='auxiliar').exclude(

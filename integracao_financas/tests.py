@@ -416,3 +416,10 @@ class InboundTests(Base):
         with self.captureOnCommitCallbacks(execute=True):
             DespesaSalao.objects.create(data=date(2026, 11, 12), categoria=drogasil, valor=Decimal('10'))
         self.assertEqual(self.enviados()[-1]['category'], 'salao-produtos')
+
+
+class InboundNomesTests(TestCase):
+    def test_nome_ignora_prefixo_do_extrato_e_apelido_de_fornecedor(self):
+        from integracao_financas import inbound
+        self.assertEqual(inbound.primeiro_nome({'description': 'PIX ENVIADOS - Alana Ribeiro'}), 'alana')
+        self.assertEqual(inbound.categoria_produto({'description': 'L R COSMETICOS 3/3'}).nome, 'Rigolim')
