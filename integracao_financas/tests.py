@@ -187,7 +187,7 @@ class SalaoTests(Base):
                 )
         ultimo = self.enviados()[-1]
         self.assertEqual(ultimo['kind'], 'EXPENSE')
-        self.assertEqual(ultimo['category'], 'salao')
+        self.assertEqual((ultimo['category'], ultimo['person']), ('salao-outros', 'salao'))
         self.assertEqual(ultimo['description'], 'Salão: Aluguel - Março')
         self.assertEqual((ultimo['installment_number'], ultimo['installment_total'], ultimo['purchase_total']),
                          (2, 2, '300.00'))

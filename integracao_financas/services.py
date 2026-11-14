@@ -33,6 +33,13 @@ PAUSA_APOS_FALHA_CONEXAO = 60  # s sem tentar envio imediato (não travar reques
 CATEGORIA_MENSALIDADES = 'mensalidades'
 CATEGORIA_SALARIO_SALAO = 'salario-salao'
 CATEGORIA_SALAO = 'salao'
+# DespesaSalao.categoria → subcategoria do salão no Finanças (o que não estiver aqui vai como salao-outros)
+CATEGORIAS_DESPESA = {
+    'auxiliar': 'salao-auxiliar',
+    **{nome: 'salao-produtos' for nome in (
+        'rigolim', 'tout lissie', 'bandeja', 'borrachinha', 'cafe', 'capa de corte', 'frascos',
+        'touca plastica', 'xuxinha de cabelo', 'grampos')},
+}
 CATEGORIA_COMISSAO_SALAO = 'salao-comissao'
 PERCENTUAL_COMISSAO_PADRAO = Decimal('20.00')
 CONTA_CAIXA_SALAO = 'caixa-salao'
@@ -143,7 +150,8 @@ def _despesa_payload(despesa):
         descricao += f' - {despesa.observacao.strip()}'
     payload = {
         'kind': 'EXPENSE', 'date': despesa.data.isoformat(), 'amount': _money(despesa.valor),
-        'description': descricao[:255], 'category': CATEGORIA_SALAO, 'person': 'geisla',
+        'description': descricao[:255], 'person': 'salao',
+        'category': CATEGORIAS_DESPESA.get(_normalizar(despesa.categoria.nome), 'salao-outros'),
     }
     if despesa.parcelas_total > 1:
         total = despesa.valor
