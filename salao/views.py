@@ -24,6 +24,8 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
+from integracao_financas import services as financas
+
 from .models import (
     CompraEstoqueItemSalao,
     CompraEstoqueSalao,
@@ -724,6 +726,16 @@ def _itens_conferencia_do_mes(ano, mes):
         ).select_related('produto', 'forma_pagamento')
     ]
     return sorted(servicos + produtos, key=lambda item: (item.data, item.tipo, item.id))
+
+
+def _update_com_financas(queryset, valores):
+    """`.update()` em massa não dispara signal: avisa o Finanças dos registros mexidos."""
+    if not financas.configurado():
+        return queryset.update(**valores)
+    ids = list(queryset.values_list('id', flat=True))
+    atualizados = queryset.model.objects.filter(id__in=ids).update(**valores)
+    financas.agendar(queryset.model, ids)
+    return atualizados
 
 
 def _marcar_conferido(chave, conferido):
@@ -1463,7 +1475,8 @@ def despesas(request):
                             parcelas_total=parcelas,
                         )
                     )
-                DespesaSalao.objects.bulk_create(despesas_para_criar)
+                criadas = DespesaSalao.objects.bulk_create(despesas_para_criar)
+                financas.agendar(DespesaSalao, [d.pk for d in criadas if d.pk])
 
             if parcelas > 1:
                 messages.success(request, f'Despesa parcelada salva em {parcelas}x.')
@@ -2758,15 +2771,15 @@ def conferencia(request):
         if action == 'desconferir_mes':
             valores = {'conferido': False, 'conferido_em': None}
             inicio_mes, fim_mes = _date_range_for_month(ano, mes)
-            atualizados = LancamentoSalao.objects.filter(
+            atualizados = _update_com_financas(LancamentoSalao.objects.filter(
                 data__range=(inicio_mes, fim_mes), conferido=True,
-            ).update(**valores)
-            atualizados += MovimentoEstoqueSalao.objects.filter(
+            ), valores)
+            atualizados += _update_com_financas(MovimentoEstoqueSalao.objects.filter(
                 data__range=(inicio_mes, fim_mes),
                 tipo=MovimentoEstoqueSalao.TIPO_SAIDA,
                 motivo=MovimentoEstoqueSalao.MOTIVO_VENDA,
                 conferido=True,
-            ).update(**valores)
+            ), valores)
             messages.success(
                 request,
                 f'{atualizados} item(ns) desmarcados em {mes:02d}/{ano}. '
@@ -2789,15 +2802,15 @@ def conferencia(request):
                 _expandir_divisoes(request.session.get(CONFERENCIA_SESSION_KEY) or []),
                 ano, mes, dia,
             )
-            atualizados = LancamentoSalao.objects.filter(
+            atualizados = _update_com_financas(LancamentoSalao.objects.filter(
                 Q(data=data_alvo) | Q(id__in=lancamentos_vinculados), conferido=not marcar,
-            ).update(**valores)
-            atualizados += MovimentoEstoqueSalao.objects.filter(
+            ), valores)
+            atualizados += _update_com_financas(MovimentoEstoqueSalao.objects.filter(
                 Q(data=data_alvo) | Q(id__in=movimentos_vinculados),
                 tipo=MovimentoEstoqueSalao.TIPO_SAIDA,
                 motivo=MovimentoEstoqueSalao.MOTIVO_VENDA,
                 conferido=not marcar,
-            ).update(**valores)
+            ), valores)
             verbo = 'conferidos' if marcar else 'desmarcados'
             messages.success(request, f'{atualizados} item(ns) {verbo} no dia {dia:02d}/{mes:02d}.')
             return _redirect_conferencia(ano, mes, retorno=retorno)

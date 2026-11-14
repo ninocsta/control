@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'infra.financeiro',
     'infra.recursos',
     'painel',
+    'integracao_financas',
 ]
 
 MIDDLEWARE = [

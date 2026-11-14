@@ -94,6 +94,7 @@ Timezone): deixar `America/Sao_Paulo`, senão converter os horários para UTC (+
 | agendar-mensagens-cobranca | `python manage.py run_job agendar_mensagens_cobranca` | `10 9 * * *` |
 | agendar-mensagens-atraso | `python manage.py run_job agendar_mensagens_atraso` | `20 9 * * *` |
 | processar-fila-waha | `python manage.py run_job processar_fila_waha` | `0 9,11,13,15,17 * * 1-5` |
+| processar-fila-financas | `python manage.py run_job processar_fila_financas` | `*/30 * * * *` |
 
 A confirmação de pagamento (`task_enviar_confirmacao_imediata`) sai na própria
 requisição do webhook da InfinitePay, depois do commit; se o WAHA falhar, a
@@ -117,11 +118,26 @@ mensagem fica `pendente` e o `processar_fila_waha` reenvia.
   vinculados no mês (infra/financeiro/services).
 - Gera `ContratoSnapshot` com receita, custo e margem por contrato.
 
+## Integração com o Finanças (app `integracao_financas`)
+- Envia ao Finanças (`POST /api/v1/external-entries`, upsert por `external_id`; estorno = `DELETE`):
+  - Invoice paga → INCOME `mensalidades` (nicolas), `invoice:<id>`, data = `pago_em` (senão vencimento). Saiu de pago → DELETE.
+  - LancamentoSalao conferido e não permuta → INCOME `salario-salao` (geisla), valor = `valor_cobrado` (líquido da taxa), `salao-lancamento:<id>`.
+  - Venda de produto conferida → INCOME `salario-salao` (geisla), `valor_liquido_venda`, `salao-venda:<id>`.
+  - DespesaSalao (inclui as parcelas de compra de estoque) → EXPENSE `salao` (geisla), com parcela n/total e total da compra, `salao-despesa:<id>`.
+- Disparo: signals (pre/post_save, post_delete) + os `.update()`/`bulk_create` da conferência e das despesas, sempre após o commit.
+- Falha: fica em `FinancasOutbox` (admin) e o job `processar_fila_financas` reenvia; após 5 tentativas para e avisa no Telegram.
+- Carga/reparo: `python manage.py financas_sync [--since AAAA-MM-DD] [--dry-run]` (padrão: mês atual).
+- Sem `FINANCAS_API_URL`/`FINANCAS_API_TOKEN` tudo é no-op.
+
 ## Variaveis de ambiente principais
 InfinitePay:
 - `INFINITEPAY_HANDLE`
 - `INFINITEPAY_WEBHOOK_URL`
 - `INFINITEPAY_ITEM_DESCRIPTION`
+
+Finanças (opcionais):
+- `FINANCAS_API_URL`
+- `FINANCAS_API_TOKEN`
 
 WAHA:
 - `WAHA_BASE_URL`
