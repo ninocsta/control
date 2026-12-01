@@ -4,7 +4,7 @@ from django.forms import BaseInlineFormSet
 from django.core.exceptions import ValidationError
 from django.utils.html import format_html
 from .models import Invoice, InvoiceContrato, MessageQueue
-from .services.invoice_service import cancelar_fatura, recalcular_total, registrar_pagamento
+from .services.invoice_service import alterar_descricao, cancelar_fatura, recalcular_total, registrar_pagamento
 from .services.message_queue_service import remover_mensagens_cobranca_pendentes
 
 
@@ -97,6 +97,9 @@ class InvoiceAdmin(admin.ModelAdmin):
         invoice = form.instance
         if recalcular_total(invoice) and invoice.em_aberto:
             self.message_user(request, 'Valor mudou: link de pagamento refeito.', messages.INFO)
+        elif change and 'descricao' in form.changed_data and invoice.em_aberto:
+            alterar_descricao(invoice, invoice.descricao)
+            self.message_user(request, 'Descrição mudou: link de pagamento refeito.', messages.INFO)
         status_antes = form.initial.get('status')
         if invoice.status == 'pago' and status_antes != 'pago':
             _enviar_confirmacao_apos_commit(registrar_pagamento(invoice, capture_method=invoice.capture_method or 'manual'))

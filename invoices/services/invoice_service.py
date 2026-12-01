@@ -160,6 +160,15 @@ def invalidar_checkout(invoice):
     invoice.save(update_fields=['checkout_url', 'invoice_slug'])
 
 
+def alterar_descricao(invoice, descricao):
+    """Nova descrição: em aberto, refaz o checkout (a descrição vai no item do link InfinitePay)."""
+    invoice.descricao = descricao
+    invoice.save(update_fields=['descricao'])
+    if invoice.em_aberto:
+        invalidar_checkout(invoice)
+        InfinitePayService().try_create_checkout(invoice)
+
+
 def registrar_pagamento(invoice, pago_em=None, transaction_nsu='', receipt_url='', capture_method=''):
     """
     Baixa a fatura (webhook ou pagamento manual): marca pago, limpa cobranças pendentes e

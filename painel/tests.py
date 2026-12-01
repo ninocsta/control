@@ -102,6 +102,21 @@ class PainelTests(TestCase):
         self.fatura.refresh_from_db()
         self.assertEqual((self.fatura.status, self.fatura.vencimento), ('pendente', novo))
 
+    @patch('invoices.services.invoice_service.InfinitePayService.try_create_checkout')
+    def test_mudar_descricao_refaz_checkout(self, checkout):
+        self.client.post(reverse('painel:fatura', args=[self.fatura.pk]),
+                         {'descricao': 'Messages + site proporcional', 'vencimento': self.fatura.vencimento})
+        self.fatura.refresh_from_db()
+        self.assertEqual((self.fatura.descricao, self.fatura.checkout_url), ('Messages + site proporcional', ''))
+        checkout.assert_called_once()
+
+    def test_descricao_acima_do_limite_infinitepay(self):
+        r = self.client.post(reverse('painel:fatura', args=[self.fatura.pk]),
+                             {'descricao': 'x' * 129, 'vencimento': self.fatura.vencimento})
+        self.assertEqual(r.status_code, 200)
+        self.fatura.refresh_from_db()
+        self.assertEqual(self.fatura.descricao, '')
+
     def test_renovar_custo(self):
         antes = self.custo.vencimento
         self.client.post(reverse('painel:custo_renovar', args=[self.custo.pk]), {'next': '/agenda/'})

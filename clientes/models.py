@@ -23,11 +23,11 @@ class Cliente(models.Model):
     )
 
     descricao_cobranca = models.CharField(
-        max_length=255,
+        max_length=128,
         blank=True,
         help_text=(
             'Descrição padrão exibida nas mensagens e no checkout de cobrança deste cliente. '
-            'Quando em branco, usa o padrão do sistema.'
+            'Quando em branco, usa o padrão do sistema. Máximo de 128 caracteres (limite do InfinitePay).'
         )
     )
 

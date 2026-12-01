@@ -55,12 +55,12 @@ class Invoice(models.Model):
     
     # Descrição do serviço cobrado
     descricao = models.CharField(
-        max_length=255,
+        max_length=128,
         blank=True,
         help_text=(
             'Descrição específica desta cobrança (ex: "Desenvolvimento de feature X"). '
             'Quando preenchida, substitui a descrição padrão do cliente nas mensagens e no checkout. '
-            'Deixe em branco para usar a descrição padrão do cliente.'
+            'Deixe em branco para usar a descrição padrão do cliente. Máximo de 128 caracteres (limite do InfinitePay).'
         )
     )
 

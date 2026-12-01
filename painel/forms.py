@@ -66,7 +66,7 @@ class AvulsaForm(Estilo, forms.Form):
         Contrato.objects.select_related('cliente').order_by('cliente__nome', '-data_inicio'),
         help_text='A receita entra na margem deste contrato.',
     )
-    descricao = forms.CharField(max_length=255, label='Descrição', help_text='Ex: horas extras setembro')
+    descricao = forms.CharField(max_length=128, label="Descrição", help_text="Ex: horas extras setembro (máx. 128, limite do InfinitePay)")
     valor = forms.DecimalField(max_digits=10, decimal_places=2, min_value=0.01)
     vencimento = forms.DateField()
 
@@ -78,7 +78,7 @@ class AvulsaForm(Estilo, forms.Form):
 
 
 class FaturaForm(Estilo, forms.Form):
-    descricao = forms.CharField(max_length=255, required=False, label='Descrição')
+    descricao = forms.CharField(max_length=128, required=False, label="Descrição", help_text="Máx. 128 caracteres (limite do InfinitePay)")
     vencimento = forms.DateField()
 
 

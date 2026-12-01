@@ -156,8 +156,7 @@ def fatura(request, pk):
     form = forms.FaturaForm(request.POST or None, initial={'descricao': fatura.descricao, 'vencimento': fatura.vencimento})
     if request.method == 'POST' and fatura.em_aberto and form.is_valid():
         if form.cleaned_data['descricao'] != fatura.descricao:
-            fatura.descricao = form.cleaned_data['descricao']
-            fatura.save(update_fields=['descricao'])
+            invoice_service.alterar_descricao(fatura, form.cleaned_data['descricao'])
         if form.cleaned_data['vencimento'] != fatura.vencimento:
             invoice_service.alterar_vencimento(fatura, form.cleaned_data['vencimento'])
         messages.success(request, 'Fatura atualizada.')
