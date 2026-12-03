@@ -80,6 +80,11 @@ class Invoice(models.Model):
     criado_em = models.DateTimeField(auto_now_add=True)
     pago_em = models.DateTimeField(null=True, blank=True)
 
+    acordo = models.ForeignKey(
+        'AcordoParcelamento', on_delete=models.PROTECT, null=True, blank=True, related_name='parcelas',
+        help_text='Parcela de acordo de horas (saldo no app tasks). Não vai ao Finanças; paga = baixa no tasks.'
+    )
+
     @property
     def em_aberto(self):
         return self.status in ('pendente', 'atrasado')
@@ -212,3 +217,61 @@ class MessageQueue(models.Model):
 
     def __str__(self):
         return f"{self.get_tipo_display()} - Invoice {self.invoice_id} ({self.get_status_display()})"
+
+
+class AcordoParcelamento(models.Model):
+    """Dívida de horas (saldo vive no app tasks) paga em parcela fixa mensal junto com a mensalidade.
+
+    O job `gerar_parcelas_acordo` cria 1 avulsa por mês: min(valor_parcela, saldo do tasks − parcelas em aberto).
+    """
+    contrato = models.ForeignKey(Contrato, on_delete=models.PROTECT, related_name='acordos')
+    valor_parcela = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    ativo = models.BooleanField(default=True)
+    observacao = models.TextField(blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    aviso_saldo_zero_em = models.DateField(
+        null=True, blank=True, editable=False, help_text='Último aviso de dívida zerada (1 por mês).'
+    )
+
+    class Meta:
+        verbose_name = 'Acordo de parcelamento'
+        verbose_name_plural = 'Acordos de parcelamento'
+        ordering = ['-criado_em']
+
+    def __str__(self):
+        return f'Acordo {self.contrato} - R$ {self.valor_parcela}/mês'
+
+
+class TasksOutbox(models.Model):
+    """Último estado do pagamento de uma parcela de acordo a enviar ao app tasks, um por ref."""
+
+    ACAO_UPSERT = 'upsert'
+    ACAO_DELETE = 'delete'
+    ACAO_CHOICES = [(ACAO_UPSERT, 'Enviar/atualizar'), (ACAO_DELETE, 'Apagar')]
+
+    STATUS_PENDENTE = 'pendente'
+    STATUS_ENVIADO = 'enviado'
+    STATUS_ERRO = 'erro'
+    STATUS_CHOICES = [
+        (STATUS_PENDENTE, 'Pendente'),
+        (STATUS_ENVIADO, 'Enviado'),
+        (STATUS_ERRO, 'Erro (desistiu)'),
+    ]
+
+    ref = models.CharField(max_length=80, unique=True)
+    acao = models.CharField(max_length=10, choices=ACAO_CHOICES)
+    payload = models.JSONField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDENTE, db_index=True)
+    tentativas = models.PositiveSmallIntegerField(default=0)
+    ultimo_erro = models.TextField(blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    atualizado_em = models.DateTimeField(auto_now=True)
+    enviado_em = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Envio para o tasks'
+        verbose_name_plural = 'Envios para o tasks'
+        ordering = ['-atualizado_em']
+
+    def __str__(self):
+        return f'{self.ref} ({self.acao}, {self.status})'

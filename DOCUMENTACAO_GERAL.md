@@ -95,6 +95,8 @@ Timezone): deixar `America/Sao_Paulo`, senão converter os horários para UTC (+
 | agendar-mensagens-atraso | `python manage.py run_job agendar_mensagens_atraso` | `20 9 * * *` |
 | processar-fila-waha | `python manage.py run_job processar_fila_waha` | `0 9,11,13,15,17 * * 1-5` |
 | processar-fila-financas | `python manage.py run_job processar_fila_financas` | `*/30 * * * *` |
+| gerar-parcelas-acordo | `python manage.py run_job gerar_parcelas_acordo` | `15 0 * * *` (diario) |
+| processar-fila-tasks | `python manage.py run_job processar_fila_tasks` | `*/30 * * * *` |
 
 A confirmação de pagamento (`task_enviar_confirmacao_imediata`) sai na própria
 requisição do webhook da InfinitePay, depois do commit; se o WAHA falhar, a
@@ -132,6 +134,20 @@ mensagem fica `pendente` e o `processar_fila_waha` reenvia.
 - Carga/reparo: `python manage.py financas_sync [--since AAAA-MM-DD] [--dry-run]` (padrão: mês atual).
 - Sem `FINANCAS_API_URL`/`FINANCAS_API_TOKEN` tudo é no-op.
 
+## Acordo de horas com o app tasks (`AcordoParcelamento`, `invoices/services/acordo_service.py`)
+- Cliente deve horas registradas no tasks (o saldo devedor vive lá) e paga parcela fixa por mês junto com a mensalidade.
+  Acordo = contrato + `valor_parcela` + `ativo` (admin). Faturas do acordo: avulsas com `Invoice.acordo` (badge "acordo" no painel).
+- `gerar_parcelas_acordo` (diário): por acordo ativo sem fatura no mês (cancelada conta), saldo = `balance` do tasks
+  (`GET /api/billing/`) − parcelas do acordo em aberto (e pagas com PUT ainda não confirmado); valor = min(parcela, saldo);
+  ≤ 0 não gera. `balance` 0 → aviso no Telegram (1 por mês). Tasks fora do ar → não gera, avisa e tenta no dia seguinte.
+  O token do tasks é do projeto: um acordo ativo por instalação (todos usariam o mesmo saldo).
+- Parcela paga (webhook, admin, painel) → `PUT /api/billing/payments/control-invoice:<id>/` (amount = `valor_total`,
+  received_at = data de `pago_em`); saiu de pago → `DELETE` (404 = ok). Signal pós-commit → `TasksOutbox` (admin) →
+  `processar_fila_tasks` reenvia; 409/4xx ou 5 falhas param e avisam no Telegram.
+- Parcela de acordo NÃO vai ao Finanças como INCOME (quem lança lá é o tasks); se já tinha ido, vira DELETE.
+- Ficha do cliente mostra o acordo e o saldo atual do tasks (timeout 2 s; falhou, não mostra).
+- Sem `TASKS_API_URL`/`TASKS_API_TOKEN` tudo é no-op.
+
 ## Variaveis de ambiente principais
 InfinitePay:
 - `INFINITEPAY_HANDLE`
@@ -142,6 +158,10 @@ Finanças (opcionais):
 - `FINANCAS_API_URL`
 - `FINANCAS_API_TOKEN`
 - `FINANCAS_INBOUND_TOKEN` (token que o Finanças usa em `/api/financas/despesas/`; vazio = endpoint desligado, 503)
+
+Tasks (opcionais, acordo de horas):
+- `TASKS_API_URL`
+- `TASKS_API_TOKEN` (Bearer do projeto no tasks)
 
 WAHA:
 - `WAHA_BASE_URL`

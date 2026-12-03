@@ -82,7 +82,7 @@
         <tbody>
         {% for f in faturas %}
         <tr class="{% if f.status == 'cancelado' %}dim{% endif %}">
-          <td><a href="{% url 'painel:fatura' f.pk %}" class="cell-main">{{ f.mes_referencia|stringformat:"02d" }}/{{ f.ano_referencia }}</a>{% if f.tipo == 'avulsa' %} <span class="tag">avulsa</span>{% endif %}{% if f.descricao %}<div class="cell-sub">{{ f.descricao }}</div>{% endif %}</td>
+          <td><a href="{% url 'painel:fatura' f.pk %}" class="cell-main">{{ f.mes_referencia|stringformat:"02d" }}/{{ f.ano_referencia }}</a>{% if f.acordo_id %} <span class="tag">acordo</span>{% elif f.tipo == 'avulsa' %} <span class="tag">avulsa</span>{% endif %}{% if f.descricao %}<div class="cell-sub">{{ f.descricao }}</div>{% endif %}</td>
           <td class="num">{{ f.valor_total|brl }}</td>
           <td class="mono small">{{ f.vencimento|date:"d/m/y" }}</td>
           <td><span class="badge {{ f.status }}">{% if f.em_aberto and f.vencimento < hoje %}vencida{% else %}{{ f.get_status_display|lower }}{% endif %}</span></td>
@@ -95,6 +95,18 @@
   </div>
 
   <div class="stack">
+    {% if acordos %}
+    <div class="card">
+      <div class="card-head"><h2>Acordo de horas</h2></div>
+      <div class="list">
+        {% for a in acordos %}
+        <div class="item"><div class="body"><div class="t1">{{ a.valor_parcela|brl }} por mês</div>
+          <div class="t2">{{ a.contrato.nome }}{% if a.observacao %} · {{ a.observacao|truncatechars:80 }}{% endif %}</div></div></div>
+        {% endfor %}
+        {% if saldo_tasks is not None %}<div class="item"><div class="body"><div class="t1 small">Saldo devedor no tasks</div></div><b class="mono">{{ saldo_tasks|brl }}</b></div>{% endif %}
+      </div>
+    </div>
+    {% endif %}
     <div class="card">
       <div class="card-head"><h2>Recursos</h2><a href="{% url 'painel:recurso_novo' %}" class="small">+ novo</a></div>
       {% if recursos %}

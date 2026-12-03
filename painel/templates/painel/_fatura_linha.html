@@ -1,7 +1,7 @@
 {% load painel %}<tr id="fatura-{{ f.pk }}" class="{% if f.status == 'cancelado' %}dim{% endif %}">
   <td>
     <a href="{% url 'painel:cliente' f.cliente_id %}" class="cell-main">{{ f.cliente.nome }}</a>
-    <div class="cell-sub">{% if f.tipo == 'avulsa' %}<span class="tag">avulsa</span> {% endif %}{{ f.descricao|default:f.cliente.descricao_cobranca|default:"Mensalidade" }}</div>
+    <div class="cell-sub">{% if f.acordo_id %}<span class="tag">acordo</span> {% elif f.tipo == 'avulsa' %}<span class="tag">avulsa</span> {% endif %}{{ f.descricao|default:f.cliente.descricao_cobranca|default:"Mensalidade" }}</div>
   </td>
   <td class="num">{{ f.valor_total|brl }}</td>
   <td class="mono small">{{ f.vencimento|date:"d/m" }}</td>

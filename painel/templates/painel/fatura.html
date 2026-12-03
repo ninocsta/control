@@ -8,7 +8,7 @@
     <div class="row" style="margin-top:6px">
       <h1>{{ f.cliente.nome }} · {{ f.valor_total|brl }}</h1>
       <span class="badge {{ f.status }}">{{ f.get_status_display|lower }}</span>
-      {% if f.tipo == 'avulsa' %}<span class="tag">avulsa</span>{% endif %}
+      {% if f.acordo_id %}<span class="tag">acordo</span>{% elif f.tipo == 'avulsa' %}<span class="tag">avulsa</span>{% endif %}
     </div>
     <div class="sub">Ref. {{ f.mes_referencia|stringformat:"02d" }}/{{ f.ano_referencia }} · vence {{ f.vencimento|date:"d/m/Y" }}{% if f.pago_em %} · pago {{ f.pago_em|date:"d/m/Y" }}{% endif %} · nº {{ f.pk }}</div>
   </div>

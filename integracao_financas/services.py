@@ -67,7 +67,8 @@ def _money(valor):
 # ---------------------------------------------------------------- mapeamento
 
 def _invoice_enviavel(invoice):
-    return invoice.status == 'pago' and invoice.valor_total > 0
+    # Parcela de acordo de horas: quem lança no Finanças é o tasks (ligado ao saldo devedor).
+    return invoice.status == 'pago' and invoice.valor_total > 0 and not invoice.acordo_id
 
 
 def _invoice_payload(invoice):
@@ -498,7 +499,7 @@ def objetos_do_periodo(desde):
     from salao.models import DespesaSalao, LancamentoSalao, MovimentoEstoqueSalao
     from django.db.models import Q
 
-    yield from Invoice.objects.filter(status='pago').filter(
+    yield from Invoice.objects.filter(status='pago', acordo__isnull=True).filter(
         Q(pago_em__date__gte=desde) | Q(pago_em__isnull=True, vencimento__gte=desde)
     ).select_related('cliente').order_by('id')
     yield from LancamentoSalao.objects.filter(

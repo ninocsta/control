@@ -17,8 +17,8 @@ from infra.financeiro.models import ContratoSnapshot, DespesaAdicional, PeriodoF
 from infra.financeiro.services import fechar_periodo
 from infra.recursos.models import CustoRecurso, Recurso, RecursoContrato
 from infra.recursos.services import renovar
-from invoices.models import Invoice, InvoiceContrato, MessageQueue
-from invoices.services import invoice_service
+from invoices.models import AcordoParcelamento, Invoice, InvoiceContrato, MessageQueue
+from invoices.services import acordo_service, invoice_service
 from invoices.services.message_queue_service import _build_checkout_link
 from invoices.tasks import task_enviar_confirmacao_imediata
 
@@ -235,7 +235,9 @@ def cliente(request, pk):
         'periodo__ano', 'periodo__mes').annotate(
         receita=Sum('receita'), custo=Sum('custo_total'), margem=Sum('margem')).order_by('-periodo__ano', '-periodo__mes')[:6]
     faturas = cli.invoices.order_by('-ano_referencia', '-mes_referencia', '-criado_em')
+    acordos = list(AcordoParcelamento.objects.filter(contrato__cliente=cli, ativo=True).select_related('contrato'))
     return render(request, 'painel/cliente.html', {
+        'acordos': acordos, 'saldo_tasks': acordo_service.saldo_ou_none() if acordos else None,
         'c': cli, 'contratos': contratos, 'recursos': recursos, 'snaps': snaps,
         'faturas': faturas[:24], 'total_faturas': faturas.count(),
         'em_aberto': faturas.filter(status__in=['pendente', 'atrasado']).aggregate(t=Sum('valor_total'))['t'] or 0,

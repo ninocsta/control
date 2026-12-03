@@ -3,7 +3,7 @@ from django.db import transaction
 from django.forms import BaseInlineFormSet
 from django.core.exceptions import ValidationError
 from django.utils.html import format_html
-from .models import Invoice, InvoiceContrato, MessageQueue
+from .models import AcordoParcelamento, Invoice, InvoiceContrato, MessageQueue, TasksOutbox
 from .services.invoice_service import alterar_descricao, cancelar_fatura, recalcular_total, registrar_pagamento
 from .services.message_queue_service import remover_mensagens_cobranca_pendentes
 
@@ -53,7 +53,7 @@ class InvoiceAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('Cliente e Período', {
-            'fields': ('cliente', 'tipo', 'mes_referencia', 'ano_referencia', 'descricao')
+            'fields': ('cliente', 'tipo', 'mes_referencia', 'ano_referencia', 'descricao', 'acordo')
         }),
         ('Valores e Status', {
             'description': 'Valor = soma dos contratos abaixo. Marcar como pago aqui (Pix direto, '
@@ -142,3 +142,29 @@ class MessageQueueAdmin(admin.ModelAdmin):
     list_filter = ('tipo', 'status')
     search_fields = ('invoice__id', 'telefone', 'mensagem')
     date_hierarchy = 'agendado_para'
+
+
+@admin.register(AcordoParcelamento)
+class AcordoParcelamentoAdmin(admin.ModelAdmin):
+    list_display = ('contrato', 'valor_parcela', 'ativo', 'criado_em')
+    list_filter = ('ativo',)
+    autocomplete_fields = ('contrato',)
+    search_fields = ('contrato__nome', 'contrato__cliente__nome', 'observacao')
+    readonly_fields = ('criado_em', 'aviso_saldo_zero_em')
+
+
+@admin.register(TasksOutbox)
+class TasksOutboxAdmin(admin.ModelAdmin):
+    list_display = ('ref', 'acao', 'status', 'tentativas', 'atualizado_em', 'enviado_em')
+    list_filter = ('status', 'acao')
+    search_fields = ('ref', 'ultimo_erro')
+    readonly_fields = [f.name for f in TasksOutbox._meta.fields]
+    actions = ['reenviar']
+
+    @admin.action(description='Reenviar agora')
+    def reenviar(self, request, queryset):
+        from .services.acordo_service import processar_pendentes
+        ids = list(queryset.values_list('id', flat=True))
+        queryset.update(status=TasksOutbox.STATUS_PENDENTE, tentativas=0)
+        enviados, falhas = processar_pendentes(ids=ids)
+        self.message_user(request, f'{enviados} enviado(s), {falhas} falha(s).')

@@ -7,6 +7,7 @@ from django.core.management.base import BaseCommand
 from infra.financeiro import tasks as financeiro
 from integracao_financas.services import task_processar_fila_financas
 from invoices import tasks as invoices
+from invoices.services import acordo_service
 
 JOBS = {
     'gerar_invoices_mes_atual': invoices.task_gerar_invoices_mes_atual,
@@ -19,6 +20,8 @@ JOBS = {
     'fechar_periodo_mes_anterior': financeiro.task_fechar_periodo_mes_anterior,
     'alertar_vencimentos': financeiro.task_alertar_vencimentos,
     'processar_fila_financas': task_processar_fila_financas,
+    'gerar_parcelas_acordo': acordo_service.gerar_parcelas_acordo,
+    'processar_fila_tasks': acordo_service.task_processar_fila_tasks,
 }
 
 

@@ -207,11 +207,11 @@ def cancelar_fatura(invoice):
     return True
 
 
-def criar_avulsa(contrato, descricao, valor, vencimento):
-    """Cobrança extra (horas, implantação...) ligada a um contrato; não bloqueia a mensalidade."""
+def criar_avulsa(contrato, descricao, valor, vencimento, acordo=None):
+    """Cobrança extra (horas, implantação, parcela de acordo...) ligada a um contrato; não bloqueia a mensalidade."""
     with transaction.atomic():
         invoice = Invoice.objects.create(
-            cliente=contrato.cliente, tipo='avulsa', descricao=descricao, valor_total=valor,
+            cliente=contrato.cliente, tipo='avulsa', descricao=descricao, valor_total=valor, acordo=acordo,
             mes_referencia=vencimento.month, ano_referencia=vencimento.year, vencimento=vencimento,
         )
         invoice.order_nsu = str(invoice.id)
