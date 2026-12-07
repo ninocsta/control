@@ -47,6 +47,7 @@ def inicio(request):
         'agenda': agenda,
         'saude': services.saude(),
         'historico': services.historico(6),
+        'mensagens': services.mensagens_do_mes(hoje.year, hoje.month),
     })
 
 

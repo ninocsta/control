@@ -61,6 +61,18 @@ class PainelTests(TestCase):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
 
+    def test_inicio_mostra_mensagens_do_mes(self):
+        agora = timezone.now()
+        MessageQueue.objects.create(invoice=self.fatura, telefone='5180475893', mensagem='x', tipo='atraso',
+                                    agendado_para=agora, status='erro', tentativas=3)
+        MessageQueue.objects.create(invoice=self.fatura, telefone='5180475893', mensagem='x', tipo='no_dia',
+                                    agendado_para=agora, status='enviado', enviado_em=agora)
+        r = self.client.get('/')
+        self.assertContains(r, 'Mensagens do mês')
+        self.assertContains(r, '1 enviada')
+        self.assertContains(r, '1 com erro')
+        self.assertContains(r, '3 tentativas')
+
     def test_inicio_mostra_atraso_e_agenda(self):
         r = self.client.get('/')
         self.assertContains(r, 'Capta')

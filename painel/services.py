@@ -92,6 +92,15 @@ def historico(meses=6):
     return linhas
 
 
+def mensagens_do_mes(ano, mes):
+    """Fila do WhatsApp do mês (pela data agendada), mais recentes primeiro, com a contagem por status."""
+    msgs = list(MessageQueue.objects.filter(
+        agendado_para__year=ano, agendado_para__month=mes,
+    ).select_related('invoice__cliente').order_by('-agendado_para'))
+    contagem = {st: sum(1 for m in msgs if m.status == st) for st in ('enviado', 'pendente', 'erro')}
+    return {'itens': msgs, **contagem}
+
+
 def faturas_em_atraso():
     hoje = timezone.localdate()
     return Invoice.objects.filter(status__in=['pendente', 'atrasado'], vencimento__lt=hoje).select_related(

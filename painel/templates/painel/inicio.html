@@ -66,6 +66,25 @@
     </div>
 
     <div class="card">
+      <div class="card-head"><h2>Mensagens do mês</h2>
+        <span class="small">{% if mensagens.enviado %}<span class="badge enviado">{{ mensagens.enviado }} enviada{{ mensagens.enviado|pluralize }}</span>{% endif %}
+        {% if mensagens.pendente %}<span class="badge pendente">{{ mensagens.pendente }} na fila</span>{% endif %}
+        {% if mensagens.erro %}<span class="badge erro">{{ mensagens.erro }} com erro</span>{% endif %}</span>
+      </div>
+      {% if mensagens.itens %}
+      <div class="table-wrap"><table class="t"><tbody>
+        {% for m in mensagens.itens %}
+        <tr>
+          <td><a href="{% url 'painel:fatura' m.invoice_id %}" class="cell-main">{{ m.invoice.cliente.nome }}</a><div class="cell-sub">{{ m.get_tipo_display }} · {{ m.telefone|default:"sem telefone" }}</div></td>
+          <td class="num small">{% if m.status == 'enviado' and m.enviado_em %}{{ m.enviado_em|date:"d/m H:i" }}{% else %}{{ m.agendado_para|date:"d/m H:i" }}{% endif %}{% if m.tentativas and m.status != 'enviado' %}<div class="cell-sub">{{ m.tentativas }} tentativa{{ m.tentativas|pluralize }}</div>{% endif %}</td>
+          <td class="num"><span class="badge {{ m.status }}">{{ m.get_status_display }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody></table></div>
+      {% else %}<div class="card-empty">Nenhuma mensagem neste mês.</div>{% endif %}
+    </div>
+
+    <div class="card">
       <div class="card-head"><h2>Últimos meses</h2><a href="{% url 'painel:financeiro' %}" class="small">financeiro →</a></div>
       <div class="table-wrap"><table class="t">
         <thead><tr><th>Mês</th><th class="num">Faturado</th><th class="num">Recebido</th><th class="num hide-sm">Custo</th><th class="num">Margem</th></tr></thead>
