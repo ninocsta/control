@@ -26,7 +26,7 @@ from invoices.services.waha_service import WahaService, ContactNotFoundError
 logger = logging.getLogger(__name__)
 
 # Pausa entre envios da fila (segundos): espalha as mensagens pro WhatsApp não bloquear o número.
-PAUSA_ENTRE_ENVIOS = (30, 90)
+PAUSA_ENTRE_ENVIOS = (5 * 60, 7 * 60)
 
 
 def task_gerar_invoices_mes_atual():
@@ -186,7 +186,7 @@ def _texto_atual(mensagem, hoje):
     return montar_mensagem_cobranca(mensagem.invoice, mensagem.tipo, data_referencia=hoje)
 
 
-def task_processar_fila_waha(limite=10):
+def task_processar_fila_waha(limite=6):
     """
     Processa a fila de mensagens pendentes e envia via WAHA. Confirmações primeiro.
 
