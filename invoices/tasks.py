@@ -2,6 +2,8 @@
 Jobs do módulo de invoices. Rodam por `manage.py run_job` (Scheduled Task do Coolify)
 ou direto de uma view (confirmação de pagamento).
 """
+from datetime import datetime, time as dtime, timedelta
+
 from django.utils import timezone
 from django.db import models
 import logging
@@ -186,6 +188,17 @@ def _texto_atual(mensagem, hoje):
     return montar_mensagem_cobranca(mensagem.invoice, mensagem.tipo, data_referencia=hoje)
 
 
+def _cobranca_enviada_recente(mensagem, hoje):
+    """Outra cobrança da mesma fatura saiu hoje ou ontem."""
+    inicio = timezone.make_aware(datetime.combine(hoje - timedelta(days=1), dtime.min))
+    return MessageQueue.objects.filter(
+        invoice_id=mensagem.invoice_id,
+        tipo__in=TIPOS_COBRANCA,
+        status='enviado',
+        enviado_em__gte=inicio,
+    ).exclude(pk=mensagem.pk).exists()
+
+
 def task_processar_fila_waha(limite=6):
     """
     Processa a fila de mensagens pendentes e envia via WAHA. Confirmações primeiro.
@@ -225,6 +238,11 @@ def task_processar_fila_waha(limite=6):
                     continue
                 if mensagem.tipo in ('5_dias', '2_dias') and mensagem.invoice.vencimento < hoje:
                     # Lembrete "vai vencer" que perdeu a hora: o de atraso cobre.
+                    mensagem.delete()
+                    descartadas += 1
+                    continue
+                if mensagem.tipo in ('5_dias', '2_dias') and _cobranca_enviada_recente(mensagem, hoje):
+                    # Lembrete atrasado (fim de semana, WAHA fora) colaria no anterior: não manda 2 dias seguidos.
                     mensagem.delete()
                     descartadas += 1
                     continue

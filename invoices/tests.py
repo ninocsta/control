@@ -409,3 +409,41 @@ class InvoiceAdminTests(TestCase):
         self.assertIsNotNone(invoice.pago_em)
         send_mock.assert_called_once()
         self.assertIn('Pagamento Confirmado', send_mock.call_args[0][1])
+
+
+class FilaNaoMandaLembreteDiasSeguidosTests(TestCase):
+    def _invoice(self):
+        cliente = Cliente.objects.create(nome='W', telefone='11922222222', tipo='pessoa_fisica')
+        return Invoice.objects.create(
+            cliente=cliente, mes_referencia=12, ano_referencia=2026, valor_total=Decimal('10'),
+            vencimento=timezone.localdate() + timedelta(days=2), status='pendente',
+            checkout_url='https://pay.example.com/w',
+        )
+
+    @patch('invoices.tasks.WahaService.send_message')
+    def test_2_dias_descartado_se_5_dias_saiu_ontem(self, send_mock):
+        invoice = self._invoice()
+        MessageQueue.objects.create(
+            invoice=invoice, telefone='1', mensagem='x', tipo='5_dias', status='enviado',
+            agendado_para=timezone.now() - timedelta(days=3), enviado_em=timezone.now() - timedelta(days=1),
+        )
+        MessageQueue.objects.create(
+            invoice=invoice, telefone='1', mensagem='x', tipo='2_dias', agendado_para=timezone.now(),
+        )
+        resultado = task_processar_fila_waha()
+        send_mock.assert_not_called()
+        self.assertEqual(resultado['descartadas'], 1)
+        self.assertFalse(MessageQueue.objects.filter(tipo='2_dias').exists())
+
+    @patch('invoices.tasks.WahaService.send_message')
+    def test_2_dias_sai_se_5_dias_foi_ha_3_dias(self, send_mock):
+        invoice = self._invoice()
+        MessageQueue.objects.create(
+            invoice=invoice, telefone='1', mensagem='x', tipo='5_dias', status='enviado',
+            agendado_para=timezone.now() - timedelta(days=3), enviado_em=timezone.now() - timedelta(days=3),
+        )
+        MessageQueue.objects.create(
+            invoice=invoice, telefone='1', mensagem='x', tipo='2_dias', agendado_para=timezone.now(),
+        )
+        task_processar_fila_waha()
+        send_mock.assert_called_once()
